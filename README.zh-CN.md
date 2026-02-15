@@ -1,4 +1,14 @@
+<h1 align="center">PDF Summary Tool</h1>
+
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
+
+<p align="center">
+  <a href="requirements.txt"><img alt="Python CLI" src="https://img.shields.io/badge/Python-CLI-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
+  <a href="models/doclayout_yolo.py"><img alt="OCR DocLayout-YOLO" src="https://img.shields.io/badge/OCR-DocLayout--YOLO-337e76?style=flat-square"></a>
+  <a href="pipeline/openai.py"><img alt="OpenRouter API" src="https://img.shields.io/badge/OpenRouter-API-67599d?style=flat-square&amp;logo=openrouter&amp;logoColor=white"></a>
+  <a href="md_to_summary.py"><img alt="Output Markdown + YAML" src="https://img.shields.io/badge/Output-Markdown%20%2B%20YAML-ab5a26?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-527261?style=flat-square"></a>
+</p>
 
 ![PDF Summary Tool · 数学笔记转为 Markdown 和 YAML 的示意图](docs/workflow.svg)
 
@@ -46,22 +56,6 @@ python pdf_to_summary_pipeline.py ./papers --full-page
 | `output/series.md` | 可编辑的识别正文，可在生成摘要前校对公式和图注。 |
 | `yaml_output/series.yaml` | 英文摘要、关键词，以及来源文件名、处理时间和模型信息。 |
 
-<details>
-<summary>YAML 记录示例</summary>
-
-```yaml
-document: series.md
-processed_at: "2026-02-15 14:30:00"
-model_used: deepseek/deepseek-chat-v3.1
-summary: >
-  The geometric series converges to 1/(1-r) when |r| is less than one.
-keywords:
-  - geometric series
-  - convergence
-```
-
-</details>
-
 ## 先校对，再生成摘要
 
 长文档可以先抽几页试读。单文件模式会写入 `papers/series/series.md`，与批处理目录分开。
@@ -77,10 +71,39 @@ python pdf_to_md.py --dir ./papers --model google/gemini-2.5-flash
 python md_to_summary.py ./output
 ```
 
-> [!TIP]
-> 批处理会分别跳过已有的 Markdown 和 YAML。不同子目录下的 PDF 请使用不同文件名。比较两种识别模式前，先移走旧的 Markdown。修改正文后要重新生成摘要，先移走对应的 YAML。摘要脚本虽然要求传入目录参数，实际只读取当前工作目录下 `output/` 的顶层文件。
+## 处理流程
 
-默认使用 PyMuPDF 渲染页面，只有备用渲染方式需要 Poppler。更多参数可通过 `python pdf_to_md.py --help` 查看。
+[PDF 识别](pdf_to_md.py)与[摘要提取](md_to_summary.py)通过磁盘上的 Markdown 文件衔接，[批处理脚本](pdf_to_summary_pipeline.py)按顺序调用这两个阶段。正文保留下来后，校正公式或更换摘要模型都只需重跑摘要阶段，省去重复渲染和识别的开销。
+
+**页面渲染与版面分析**　程序默认用 PyMuPDF 以 300 DPI 渲染所选页面，失败后才尝试通过 pdf2image 调用 Poppler。分区模式下，[版面检测器](models/doclayout_yolo.py)在本地运行，优先使用 CUDA，也支持 CPU。首次运行可能从 Hugging Face 下载权重。程序将裁剪后的区域发给视觉模型，再把各部分识别结果合并成页面正文。整页模式跳过区域检测。
+
+**摘要与元数据**　摘要阶段会对同一份 Markdown 分别发起两次请求。第一次提炼主要发现和结论，生成英文摘要。第二次提取术语和方法，程序再将返回内容拆成关键词列表。每份 YAML 除了 `summary` 和 `keywords`，还记录源文件名 `document`、处理时间 `processed_at` 和模型标识 `model_used`。
+
+## 识别参数
+
+下表适用于 [`pdf_to_md.py`](pdf_to_md.py)，完整参数可通过 `python pdf_to_md.py --help` 查看。
+
+| 参数 | 作用 |
+| --- | --- |
+| `--file` / `--dir` | 单文件结果写到源文件旁的同名目录，递归批处理结果统一写入 `output/`。 |
+| `--max-pages` / `--page-range` / `--pages` | 限制页数、选择包含首尾的连续页段，或指定离散页码。页码从 1 开始。 |
+| `--dpi` | 控制渲染分辨率。提高分辨率会增加图像体积和内存占用。 |
+| `--confidence` | 设置版面检测阈值，默认 `0.5`。调低阈值可保留更多候选区域。 |
+| `--full-page` | 将每页作为一张图发送，保留周围的标注。 |
+| `--model` | 在识别脚本中选择 OCR 模型。在一键批处理脚本中，该参数选择 SiliconFlow 的摘要模型。 |
+| `--no-cache` | 本次运行跳过图像识别缓存的读取和写入。 |
+
+## 中断续跑与结果更新
+
+批处理会先检查目标文件是否存在。图像缓存是另一层检查，因此单独使用 `--no-cache` 无法覆盖已有文件。
+
+| 目标 | 文件处理方式 |
+| --- | --- |
+| 中断后继续 | 保留两个输出目录。每个阶段都会跳过已写出的同名文件。 |
+| 更新摘要 | 保留 Markdown，移走对应的 YAML，单独运行摘要脚本。 |
+| 比较识别设置 | 移走旧的 Markdown 和 YAML。更换模型或提示词时加上 `--no-cache`。 |
+
+> **目录范围**　批处理输出只保留文件名，不保留原目录层级。不同子目录下的 PDF 请使用不同文件名。摘要脚本虽然要求传入目录参数，实际只扫描 `./output/` 顶层，也会读到之前批次留下的 Markdown。
 
 ---
 
